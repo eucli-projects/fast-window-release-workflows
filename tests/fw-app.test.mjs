@@ -191,14 +191,32 @@ test('runFwAppRelease publishes store ZIP and updates catalog.json apps + versio
     ],
   });
 
+  const uploadedAssets = new Map();
+
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
-      const bodyStr = Buffer.concat(chunks).toString('utf8');
+      const bodyBuf = Buffer.concat(chunks);
+      const bodyStr = bodyBuf.toString('utf8');
       const url = req.url || '';
+      const parsedUrl = new URL(url, 'http://127.0.0.1');
       res.setHeader('Content-Type', 'application/json');
 
+      if (
+        req.method === 'GET' &&
+        parsedUrl.pathname === '/repos/eucli-projects/fast-window-plugins-download/releases'
+      ) {
+        res.end(JSON.stringify([]));
+        return;
+      }
+      if (
+        req.method === 'GET' &&
+        parsedUrl.pathname === '/repos/eucli-projects/fast-window-plugins-download/tags'
+      ) {
+        res.end(JSON.stringify([]));
+        return;
+      }
       if (req.method === 'GET' && url.includes('/contents/catalog.json')) {
         res.end(
           JSON.stringify({
@@ -226,6 +244,8 @@ test('runFwAppRelease publishes store ZIP and updates catalog.json apps + versio
         return;
       }
       if (req.method === 'POST' && url.startsWith('/uploads/77')) {
+        const assetName = parsedUrl.searchParams.get('name') || '';
+        uploadedAssets.set(assetName, bodyBuf.length);
         res.statusCode = 201;
         res.end(JSON.stringify({ id: 701 }));
         return;
@@ -254,6 +274,28 @@ test('runFwAppRelease publishes store ZIP and updates catalog.json apps + versio
       releaseToken: 'ghs_release',
       indexToken: 'github_pat_index',
       apiBaseUrl: `http://127.0.0.1:${server.address().port}`,
+      probeAssetUrl: async (downloadUrl) => {
+        const assetName = decodeURIComponent(new URL(downloadUrl).pathname.split('/').pop() || '');
+        const contentLength = uploadedAssets.get(assetName);
+        if (contentLength === undefined) {
+          return {
+            url: downloadUrl,
+            finalUrl: downloadUrl,
+            status: 404,
+            ok: false,
+            method: 'HEAD',
+            contentLength: null,
+          };
+        }
+        return {
+          url: downloadUrl,
+          finalUrl: downloadUrl,
+          status: 200,
+          ok: true,
+          method: 'HEAD',
+          contentLength,
+        };
+      },
     });
 
     const result = await runFwAppRelease(
@@ -269,6 +311,9 @@ test('runFwAppRelease publishes store ZIP and updates catalog.json apps + versio
 
     assert.equal(result.channel, 'fw-app');
     assert.equal(result.tag, 'vsample-app-2.3.4');
+    if (result.remoteVerification) {
+      assert.equal(result.remoteVerification.ok, true);
+    }
     const updated = JSON.parse(catalogContent);
     assert.equal(updated.apps.length, 1);
     assert.equal(updated.apps[0].id, 'sample-app');
