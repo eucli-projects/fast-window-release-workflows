@@ -20,7 +20,7 @@ import { loadReleaseCore, resolveReleaseCoreDir } from '../lib/load-core.mjs';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const core = await loadReleaseCore();
 
-function makeFwFixture(dir, { includeDataDir = false, exemptions = null } = {}) {
+function makeFwFixture(dir, { extraTopDirs = [], includeDataDir = false, exemptions = null } = {}) {
   const appDir = path.join(dir, 'app');
   const protoDir = path.join(appDir, '.fast-window-dev-protocol');
   fs.mkdirSync(path.join(protoDir, 'assets'), { recursive: true });
@@ -51,13 +51,27 @@ function makeFwFixture(dir, { includeDataDir = false, exemptions = null } = {}) 
   const rawStage = path.join(dir, 'raw-stage');
   fs.mkdirSync(rawStage, { recursive: true });
   fs.writeFileSync(path.join(rawStage, 'sample-app.exe'), 'MZ-exe');
-  if (includeDataDir) {
-    fs.mkdirSync(path.join(rawStage, 'data'), { recursive: true });
-    fs.writeFileSync(path.join(rawStage, 'data', 'asset.dat'), 'x');
+  const dirsToCreate = [...extraTopDirs];
+  if (includeDataDir && !dirsToCreate.includes('data')) {
+    dirsToCreate.push('data');
+  }
+  for (const topDir of dirsToCreate) {
+    fs.mkdirSync(path.join(rawStage, topDir), { recursive: true });
+    fs.writeFileSync(path.join(rawStage, topDir, 'asset.dat'), 'x');
   }
   const rawZip = path.join(dir, 'sample-app_2.3.4_windows-x64.zip');
   core.packZipDir(rawStage, rawZip);
   return { appDir, rawZip };
+}
+
+function readPackagedManifest(zipPath) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fw-read-manifest-'));
+  try {
+    core.unpackZipSafe(zipPath, tmpDir);
+    return JSON.parse(fs.readFileSync(path.join(tmpDir, 'fw-app.json'), 'utf8'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 test('loadReleaseCore fails fast when core directory lacks lib/index.mjs', async () => {
@@ -142,13 +156,14 @@ test('packFwStorePackage + verifyFwStorePackage + reserved data exemptions + sli
     );
     assert.throws(
       () => verifyFwStorePackage(blocked.appDir, blockedFacts, blockedPacked.artifact.path, core),
-      /保留数据目录/,
+      /保留顶层目录：data/,
     );
 
+    const allowedExemptions = [{ name: 'data', reason: 'Flutter runtime resources' }];
     const allowedDir = path.join(dir, 'allowed');
     const allowed = makeFwFixture(allowedDir, {
       includeDataDir: true,
-      exemptions: [{ name: 'data', reason: 'Flutter runtime resources' }],
+      exemptions: allowedExemptions,
     });
     const allowedFacts = loadFwManifest(allowed.appDir, core).facts;
     const allowedPacked = packFwStorePackage(
@@ -158,13 +173,98 @@ test('packFwStorePackage + verifyFwStorePackage + reserved data exemptions + sli
       path.join(allowedDir, 'out'),
       core,
     );
+    const packagedAllowedManifest = readPackagedManifest(allowedPacked.artifact.path);
+    assert.deepEqual(packagedAllowedManifest.reservedNameExemptions, allowedExemptions);
     assert.equal(
       verifyFwStorePackage(allowed.appDir, allowedFacts, allowedPacked.artifact.path, core).appId,
       'sample-app',
     );
+
+    // Without exemptions, store manifest omits reservedNameExemptions cleanly.
+    const defaultPackagedManifest = readPackagedManifest(packed.artifact.path);
+    assert.equal(defaultPackagedManifest.reservedNameExemptions, undefined);
+
+    // Tampering with packaged manifest to strip reservedNameExemptions must fail verification.
+    const tamperedDir = path.join(dir, 'tampered');
+    core.unpackZipSafe(allowedPacked.artifact.path, tamperedDir);
+    const tamperedManifestPath = path.join(tamperedDir, 'fw-app.json');
+    const tamperedManifest = JSON.parse(fs.readFileSync(tamperedManifestPath, 'utf8'));
+    delete tamperedManifest.reservedNameExemptions;
+    fs.writeFileSync(tamperedManifestPath, `${JSON.stringify(tamperedManifest, null, 2)}\n`);
+    const tamperedZip = path.join(dir, 'tampered.zip');
+    core.packZipDir(tamperedDir, tamperedZip);
+    assert.throws(
+      () => verifyFwStorePackage(allowed.appDir, allowedFacts, tamperedZip, core),
+      /reservedNameExemptions/,
+    );
+
+    // Reserved top-level directories package/ and webview2/ are also blocked unless exempted.
+    for (const reservedTopDir of ['package', 'webview2']) {
+      const topBlockedDir = path.join(dir, `blocked-${reservedTopDir}`);
+      const topBlocked = makeFwFixture(topBlockedDir, { extraTopDirs: [reservedTopDir] });
+      const topFacts = loadFwManifest(topBlocked.appDir, core).facts;
+      const topPacked = packFwStorePackage(
+        topBlocked.appDir,
+        topFacts,
+        topBlocked.rawZip,
+        path.join(topBlockedDir, 'out'),
+        core,
+      );
+      assert.throws(
+        () => verifyFwStorePackage(topBlocked.appDir, topFacts, topPacked.artifact.path, core),
+        new RegExp(`保留.*目录.*${reservedTopDir}`),
+      );
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('parseFwManifest validates reservedNameExemptions bounds and case-insensitive duplicates', () => {
+  const base = {
+    type: 'desktop-app',
+    id: 'a',
+    name: 'A',
+    description: 'D',
+    versionSource: 'release.json',
+    package: { windowsExecutable: 'a.exe', icon: 'icon.svg' },
+  };
+  assert.throws(
+    () =>
+      parseFwManifest(
+        {
+          ...base,
+          reservedNameExemptions: [
+            { name: 'data', reason: 'Flutter resources' },
+            { name: 'DATA', reason: 'Duplicate ignoring case' },
+          ],
+        },
+        core,
+      ),
+    /重复/,
+  );
+  assert.throws(
+    () =>
+      parseFwManifest(
+        {
+          ...base,
+          reservedNameExemptions: [{ name: 'a'.repeat(65), reason: 'too long name' }],
+        },
+        core,
+      ),
+    /64/,
+  );
+  assert.throws(
+    () =>
+      parseFwManifest(
+        {
+          ...base,
+          reservedNameExemptions: [{ name: 'data', reason: 'r'.repeat(241) }],
+        },
+        core,
+      ),
+    /240/,
+  );
 });
 
 test('runFwAppRelease publishes store ZIP and updates catalog.json apps + versions history', async () => {

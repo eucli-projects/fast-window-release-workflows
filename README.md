@@ -7,7 +7,7 @@ Layer-2 isolated domain release workflows for the FastWindow ecosystem (`fw-app`
 ## Three-Layer Architecture / 三层拼装架构
 
 1. **Layer-1 通用底座（`eucli-projects/release-workflows`）**：提供零领域知识的物理发布原语（GitHub API 客户端、Release 上传、原子索引引擎、SemVer 校验、SHA-256、安全 ZIP 打包/解包）。
-2. **Layer-2 FastWindow 领域层（本仓库 `eucli-projects/fast-window-release-workflows`）**：承载 FastWindow 领域协议（`fw-app.json` 白名单校验、商店图标转码、`data` 保留目录豁免、宿主三文件 SemVer 一致性校验、`fast-window-<version>-windows-x64.msi` 标准化落位、以及 `eucli-projects/fast-window-plugins-download` `catalog.json` 的 `apps` / `host` 与 `versions` 历史结构）。
+2. **Layer-2 FastWindow 领域层（本仓库 `eucli-projects/fast-window-release-workflows`）**：承载 FastWindow 领域协议（`fw-app.json` 白名单校验、商店图标转码、`data`/`package`/`webview2` 保留顶层目录拦截与 `reservedNameExemptions` 透传校验、宿主三文件 SemVer 一致性校验、`fast-window-<version>-windows-x64.msi` 标准化落位、以及 `eucli-projects/fast-window-plugins-download` `catalog.json` 的 `apps` / `host` 与 `versions` 历史结构）。
 3. **Layer-3 业务调用仓库**：仅负责自身构建与测试，上传原始构建产物后通过 `workflow_call` 调用本仓库的可复用工作流。
 
 在单个发布 Job 中，本仓库自动检出三方目录完成拼装：
